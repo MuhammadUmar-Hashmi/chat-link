@@ -24,6 +24,8 @@ import tkinter as tk
 from tkinter import scrolledtext
 from datetime import datetime
 
+from gui.toast import ToastManager
+
 # ── palette ───────────────────────────────────────────────────────────────────
 C = {
     "bg":          "#1e1e2e",
@@ -55,6 +57,8 @@ class MainWindow(tk.Frame):
         self._active_peer: str | None      = None
         self._unread:      dict[str, int]  = {}
         self._online:      list[str]       = []
+        # Toast manager — passes _open_chat so clicking a toast opens the chat
+        self._toasts = ToastManager(master, on_click=self._open_chat)
         self._build()
 
     # ── layout ────────────────────────────────────────────────────────────────
@@ -330,6 +334,9 @@ class MainWindow(tk.Frame):
         if self._active_peer != from_user:
             self._unread[from_user] = self._unread.get(from_user, 0) + 1
             self._refresh_list()
+            # Show toast notification — only when this chat is not in focus
+            preview = f"📦 {text}" if offline else text
+            self._toasts.show(sender=from_user, preview=preview)
 
     def show_system_note(self, peer: str, note: str):
         if peer not in self._chats:
