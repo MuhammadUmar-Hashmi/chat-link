@@ -1,12 +1,23 @@
 """
 main_window.py — Chat UI shown after login.
 
-Left sidebar : online users list with green dots + unread badge
-Right area   : per-conversation chat panel
+WhatsApp-style layout
+─────────────────────
+• Sent messages   → right-aligned, purple bubble
+• Received msgs   → left-aligned,  dark card bubble
+• Timestamps      → small grey text below each bubble
+• System notes    → centred italic grey line
 
-BUG FIX: lambda closure in _create_chat_panel
-  WRONG:  command=lambda: self._send(peer)       # all close over same 'peer'
-  RIGHT:  command=lambda p=peer: self._send(p)   # default-arg captures current value
+Tkinter's Text widget does not support floating bubbles natively,
+so we simulate them with right/left-justify tags and carefully
+spaced padding characters.  Each message is rendered as three lines:
+  line 1 — invisible padding line (creates the indent)
+  line 2 — the bubble text
+  line 3 — the timestamp
+
+For sent messages the right-justify tag pushes everything to the
+right edge.  A fixed left-margin spacer (spaces) gives the bubble
+its max-width appearance for received messages.
 """
 
 import tkinter as tk
@@ -15,16 +26,19 @@ from datetime import datetime
 
 # ── palette ───────────────────────────────────────────────────────────────────
 C = {
-    "bg":       "#1e1e2e",
-    "sidebar":  "#181825",
-    "card":     "#313244",
-    "surface":  "#45475a",
-    "accent":   "#cba6f7",
-    "text":     "#cdd6f4",
-    "muted":    "#6c7086",
-    "green":    "#a6e3a1",
-    "red":      "#f38ba8",
-    "yellow":   "#f9e2af",
+    "bg":          "#1e1e2e",
+    "sidebar":     "#181825",
+    "card":        "#313244",
+    "surface":     "#45475a",
+    "accent":      "#cba6f7",   # sent bubble colour
+    "sent_text":   "#1e1e2e",   # text on sent bubble
+    "recv_bubble": "#313244",   # received bubble colour
+    "recv_text":   "#cdd6f4",   # text on received bubble
+    "text":        "#cdd6f4",
+    "muted":       "#6c7086",
+    "green":       "#a6e3a1",
+    "red":         "#f38ba8",
+    "yellow":      "#f9e2af",
 }
 
 
@@ -35,52 +49,46 @@ class MainWindow(tk.Frame):
 
     def __init__(self, master, username: str, on_send):
         super().__init__(master, bg=C["bg"])
-        self.username     = username
-        self._on_send     = on_send
-        self._chats:      dict[str, dict] = {}
-        self._active_peer: str | None     = None
-        self._unread:     dict[str, int]  = {}   # peer -> unread count
-        self._online:     list[str]       = []
+        self.username      = username
+        self._on_send      = on_send
+        self._chats:       dict[str, dict] = {}
+        self._active_peer: str | None      = None
+        self._unread:      dict[str, int]  = {}
+        self._online:      list[str]       = []
         self._build()
 
     # ── layout ────────────────────────────────────────────────────────────────
 
     def _build(self):
-        # ── left sidebar ─────────────────────────────────────────────────────
-        self._sidebar = tk.Frame(self, bg=C["sidebar"], width=220)
-        self._sidebar.pack(side="left", fill="y")
-        self._sidebar.pack_propagate(False)
+        # ── sidebar ───────────────────────────────────────────────────────────
+        sidebar = tk.Frame(self, bg=C["sidebar"], width=220)
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
 
-        # App name + logged-in user
-        top = tk.Frame(self._sidebar, bg=C["sidebar"])
-        top.pack(fill="x", padx=14, pady=(18, 0))
-
-        tk.Label(top, text="💬 ChatLink",
+        # Brand + current user
+        tk.Label(sidebar, text="💬 ChatLink",
                  font=("Segoe UI", 14, "bold"),
-                 bg=C["sidebar"], fg=C["accent"]).pack(anchor="w")
+                 bg=C["sidebar"], fg=C["accent"]).pack(
+            anchor="w", padx=14, pady=(18, 0))
 
-        self._me_label = tk.Label(top,
-                 text=f"● {self.username}",
+        tk.Label(sidebar, text=f"● {self.username}",
                  font=("Segoe UI", 9),
-                 bg=C["sidebar"], fg=C["green"])
-        self._me_label.pack(anchor="w", pady=(2, 0))
+                 bg=C["sidebar"], fg=C["green"]).pack(
+            anchor="w", padx=14, pady=(3, 0))
 
-        # Divider
-        tk.Frame(self._sidebar, bg=C["card"], height=1).pack(
+        tk.Frame(sidebar, bg=C["card"], height=1).pack(
             fill="x", padx=10, pady=12)
 
-        # Section header
-        tk.Label(self._sidebar, text="ONLINE NOW",
+        tk.Label(sidebar, text="ONLINE NOW",
                  font=("Segoe UI", 8, "bold"),
                  bg=C["sidebar"], fg=C["muted"]).pack(
             anchor="w", padx=14, pady=(0, 6))
 
-        # Users list (canvas + scrollbar for future-proofing)
-        list_frame = tk.Frame(self._sidebar, bg=C["sidebar"])
-        list_frame.pack(fill="both", expand=True, padx=6)
+        list_wrap = tk.Frame(sidebar, bg=C["sidebar"])
+        list_wrap.pack(fill="both", expand=True, padx=6)
 
-        self._user_listbox = tk.Listbox(
-            list_frame,
+        self._listbox = tk.Listbox(
+            list_wrap,
             bg=C["sidebar"], fg=C["text"],
             selectbackground=C["card"],
             selectforeground=C["accent"],
@@ -90,12 +98,11 @@ class MainWindow(tk.Frame):
             activestyle="none",
             cursor="hand2",
         )
-        self._user_listbox.pack(fill="both", expand=True)
-        self._user_listbox.bind("<<ListboxSelect>>", self._on_user_click)
+        self._listbox.pack(fill="both", expand=True)
+        self._listbox.bind("<<ListboxSelect>>", self._on_user_click)
 
-        # Empty state hint
         self._empty_lbl = tk.Label(
-            list_frame,
+            list_wrap,
             text="Waiting for others\nto come online…",
             font=("Segoe UI", 9),
             bg=C["sidebar"], fg=C["muted"],
@@ -114,105 +121,154 @@ class MainWindow(tk.Frame):
         )
         self._placeholder.place(relx=0.5, rely=0.5, anchor="center")
 
-    # ── user list updates ─────────────────────────────────────────────────────
+    # ── user list ─────────────────────────────────────────────────────────────
 
     def update_user_list(self, online: list[str]):
         self._online = [u for u in online if u != self.username]
-        self._refresh_listbox()
+        self._refresh_list()
 
-    def _refresh_listbox(self):
-        self._user_listbox.delete(0, "end")
+    def _refresh_list(self):
+        self._listbox.delete(0, "end")
         if not self._online:
             self._empty_lbl.pack(pady=10)
             return
         self._empty_lbl.pack_forget()
         for u in self._online:
-            badge = f"  ({self._unread[u]})" if self._unread.get(u, 0) > 0 else ""
-            dot   = "🔴" if self._unread.get(u, 0) > 0 else "🟢"
-            self._user_listbox.insert("end", f"  {dot} {u}{badge}")
+            count = self._unread.get(u, 0)
+            badge = f"  ({count})" if count > 0 else ""
+            dot   = "🔴" if count > 0 else "🟢"
+            self._listbox.insert("end", f"  {dot} {u}{badge}")
 
-    def _on_user_click(self, _event=None):
-        sel = self._user_listbox.curselection()
+    def _on_user_click(self, _=None):
+        sel = self._listbox.curselection()
         if not sel:
             return
-        # Extract peer name safely regardless of leading emoji/spaces
-        raw  = self._user_listbox.get(sel[0])
-        # Strip everything before the actual name
-        # Format is "  🟢 username  (3)" or "  🔴 username"
-        # Split on space, take the last token that is not a badge like "(3)"
+        raw   = self._listbox.get(sel[0])
         parts = raw.strip().split()
-        peer  = None
-        for part in parts:
-            if not part.startswith("(") and part not in ("🟢", "🔴"):
-                peer = part
-                break
-        if not peer:
-            return
-        self._open_chat(peer)
+        peer  = next((p for p in parts
+                      if not p.startswith("(") and p not in ("🟢", "🔴")), None)
+        if peer:
+            self._open_chat(peer)
 
     # ── chat panels ───────────────────────────────────────────────────────────
 
     def _open_chat(self, peer: str):
-        # Clear unread badge
-        if self._unread.get(peer, 0) > 0:
+        if self._unread.get(peer, 0):
             self._unread[peer] = 0
-            self._refresh_listbox()
-
+            self._refresh_list()
         if peer not in self._chats:
-            self._create_chat_panel(peer)
+            self._create_panel(peer)
         self._show_panel(peer)
 
-    def _create_chat_panel(self, peer: str):
+    def _create_panel(self, peer: str):
         frame = tk.Frame(self._chat_area, bg=C["bg"])
 
-        # ── header ───────────────────────────────────────────────────────────
-        header = tk.Frame(frame, bg=C["sidebar"], height=50)
-        header.pack(fill="x")
-        header.pack_propagate(False)
+        # ── header bar ────────────────────────────────────────────────────────
+        hdr = tk.Frame(frame, bg=C["sidebar"], height=52)
+        hdr.pack(fill="x")
+        hdr.pack_propagate(False)
 
-        tk.Label(header, text=f"  💬  {peer}",
-                 font=("Segoe UI", 13, "bold"),
-                 bg=C["sidebar"], fg=C["text"]).pack(
-            side="left", padx=12, pady=8)
+        avatar = tk.Label(hdr, text=peer[0].upper(),
+                          font=("Segoe UI", 13, "bold"),
+                          bg=C["accent"], fg="#1e1e2e",
+                          width=2, relief="flat")
+        avatar.pack(side="left", padx=(14, 8), pady=10)
 
-        self._status_dot = tk.Label(header, text="● online",
-                 font=("Segoe UI", 9),
-                 bg=C["sidebar"], fg=C["green"])
-        self._status_dot.pack(side="right", padx=16)
+        name_col = tk.Frame(hdr, bg=C["sidebar"])
+        name_col.pack(side="left", pady=10)
+        tk.Label(name_col, text=peer,
+                 font=("Segoe UI", 12, "bold"),
+                 bg=C["sidebar"], fg=C["text"]).pack(anchor="w")
+        tk.Label(name_col, text="● online",
+                 font=("Segoe UI", 8),
+                 bg=C["sidebar"], fg=C["green"]).pack(anchor="w")
 
-        tk.Frame(frame, bg=C["card"], height=1).pack(fill="x")
+        tk.Frame(frame, bg=C["surface"], height=1).pack(fill="x")
 
-        # ── message area ──────────────────────────────────────────────────────
-        msg_area = scrolledtext.ScrolledText(
+        # ── message canvas (Text widget) ──────────────────────────────────────
+        msg_area = tk.Text(
             frame,
             bg=C["bg"], fg=C["text"],
             font=("Segoe UI", 11),
             relief="flat", bd=0,
             wrap="word",
             state="disabled",
-            padx=16, pady=10,
+            padx=0, pady=8,
             insertbackground=C["text"],
-            spacing3=4,
+            spacing1=0, spacing2=0, spacing3=6,
+            cursor="arrow",
         )
+        # Scrollbar for message area
+        vsb = tk.Scrollbar(frame, orient="vertical",
+                           command=msg_area.yview)
+        msg_area.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
         msg_area.pack(fill="both", expand=True)
 
-        # Text tags
-        msg_area.tag_config("time",      foreground=C["muted"],  font=("Segoe UI", 8))
-        msg_area.tag_config("me_name",   foreground=C["accent"], font=("Segoe UI", 10, "bold"))
-        msg_area.tag_config("them_name", foreground=C["green"],  font=("Segoe UI", 10, "bold"))
-        msg_area.tag_config("msg_text",  foreground=C["text"],   font=("Segoe UI", 11))
-        msg_area.tag_config("system",    foreground=C["muted"],  font=("Segoe UI", 9, "italic"),
-                            justify="center")
-        msg_area.tag_config("offline_note", foreground=C["yellow"], font=("Segoe UI", 9, "italic"))
+        # ── text tags ─────────────────────────────────────────────────────────
+        # SENT (right side) ── purple bubble, right-justified
+        msg_area.tag_config("sent_pad",
+                            justify="right")
+        msg_area.tag_config("sent_bubble",
+                            background=C["accent"],
+                            foreground=C["sent_text"],
+                            font=("Segoe UI", 11),
+                            justify="right",
+                            lmargin1=120, lmargin2=120,
+                            rmargin=14,
+                            spacing1=4, spacing3=2)
+        msg_area.tag_config("sent_ts",
+                            foreground=C["muted"],
+                            font=("Segoe UI", 8),
+                            justify="right",
+                            rmargin=14,
+                            spacing3=8)
 
-        # ── input row ────────────────────────────────────────────────────────
-        input_bg = tk.Frame(frame, bg=C["sidebar"], pady=12)
-        input_bg.pack(fill="x", side="bottom")
+        # RECEIVED (left side) ── dark card bubble, left-justified
+        msg_area.tag_config("recv_name",
+                            foreground=C["green"],
+                            font=("Segoe UI", 9, "bold"),
+                            lmargin1=14, lmargin2=14,
+                            spacing1=6, spacing3=1)
+        msg_area.tag_config("recv_bubble",
+                            background=C["recv_bubble"],
+                            foreground=C["recv_text"],
+                            font=("Segoe UI", 11),
+                            justify="left",
+                            lmargin1=14, lmargin2=14,
+                            rmargin=120,
+                            spacing1=4, spacing3=2)
+        msg_area.tag_config("recv_ts",
+                            foreground=C["muted"],
+                            font=("Segoe UI", 8),
+                            justify="left",
+                            lmargin1=14,
+                            spacing3=8)
 
-        tk.Frame(input_bg, bg=C["card"], height=1).pack(fill="x", pady=(0, 10))
+        # SYSTEM notes
+        msg_area.tag_config("system",
+                            foreground=C["muted"],
+                            font=("Segoe UI", 9, "italic"),
+                            justify="center",
+                            spacing1=6, spacing3=6)
 
-        inner = tk.Frame(input_bg, bg=C["sidebar"])
-        inner.pack(fill="x", padx=14)
+        # Offline delivery label
+        msg_area.tag_config("offline_note",
+                            foreground=C["yellow"],
+                            font=("Segoe UI", 9, "italic"),
+                            justify="left",
+                            lmargin1=14, lmargin2=14,
+                            rmargin=120,
+                            spacing3=2)
+
+        # ── input row ─────────────────────────────────────────────────────────
+        input_bar = tk.Frame(frame, bg=C["sidebar"], pady=10)
+        input_bar.pack(fill="x", side="bottom")
+
+        tk.Frame(input_bar, bg=C["surface"], height=1).pack(fill="x", pady=(0, 8))
+
+        inner = tk.Frame(input_bar, bg=C["sidebar"])
+        inner.pack(fill="x", padx=12)
 
         input_var = tk.StringVar()
         entry = tk.Entry(
@@ -227,21 +283,19 @@ class MainWindow(tk.Frame):
         )
         entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 10))
 
-        # ── KEY FIX: use default arg p=peer to capture current peer value ────
         send_btn = tk.Button(
             inner, text="Send  ➤",
             font=("Segoe UI", 10, "bold"),
             bg=C["accent"], fg="#1e1e2e",
             relief="flat", cursor="hand2",
             padx=16, pady=8,
-            command=lambda p=peer: self._send(p),          # ← fixed
+            command=lambda p=peer: self._send(p),    # default-arg closure fix
         )
         send_btn.pack(side="right")
         send_btn.bind("<Enter>", lambda _: send_btn.config(bg="#d9b8ff"))
         send_btn.bind("<Leave>", lambda _: send_btn.config(bg=C["accent"]))
 
-        # Also fix the Return binding
-        entry.bind("<Return>", lambda _, p=peer: self._send(p))  # ← fixed
+        entry.bind("<Return>", lambda _, p=peer: self._send(p))
 
         self._chats[peer] = {
             "frame":     frame,
@@ -265,46 +319,50 @@ class MainWindow(tk.Frame):
         if not text:
             return
         self._chats[peer]["input_var"].set("")
-        self._append_msg(peer, speaker="You", text=text, outgoing=True)
+        self._draw_sent(peer, text)
         self._on_send(peer, text)
 
     def receive_message(self, from_user: str, text: str,
                         ts: str = "", offline: bool = False):
-        """Called by client.py when a private message arrives from the server."""
         if from_user not in self._chats:
-            self._create_chat_panel(from_user)
-
-        tag = "offline_note" if offline else "msg_text"
-        prefix = "📦 [offline]  " if offline else ""
-        self._append_msg(from_user, speaker=from_user,
-                         text=prefix + text, outgoing=False,
-                         ts=ts, text_tag=tag)
-
-        # Unread badge if this chat is not currently open
+            self._create_panel(from_user)
+        self._draw_received(from_user, from_user, text, ts, offline)
         if self._active_peer != from_user:
             self._unread[from_user] = self._unread.get(from_user, 0) + 1
-            self._refresh_listbox()
+            self._refresh_list()
 
     def show_system_note(self, peer: str, note: str):
-        """Grey italic line inside a chat window."""
         if peer not in self._chats:
-            self._create_chat_panel(peer)
+            self._create_panel(peer)
         area = self._chats[peer]["msg_area"]
         area.config(state="normal")
         area.insert("end", f"\n  ⚠  {note}\n", "system")
         area.config(state="disabled")
         area.see("end")
 
-    def _append_msg(self, peer: str, speaker: str, text: str,
-                    outgoing: bool, ts: str = "", text_tag: str = "msg_text"):
+    # ── bubble renderers ──────────────────────────────────────────────────────
+
+    def _draw_sent(self, peer: str, text: str, ts: str = ""):
+        """Right-aligned purple bubble."""
         area = self._chats[peer]["msg_area"]
         ts   = ts or datetime.now().strftime("%H:%M")
-        name_tag = "me_name" if outgoing else "them_name"
-
         area.config(state="normal")
-        area.insert("end", "\n")
-        area.insert("end", f"  {speaker}", name_tag)
-        area.insert("end", f"  {ts}\n", "time")
-        area.insert("end", f"  {text}\n", text_tag)
+        area.insert("end", f"  {text}  \n", "sent_bubble")
+        area.insert("end", f"{ts}  \n",     "sent_ts")
+        area.config(state="disabled")
+        area.see("end")
+
+    def _draw_received(self, peer: str, speaker: str, text: str,
+                       ts: str = "", offline: bool = False):
+        """Left-aligned dark bubble with sender name above it."""
+        area = self._chats[peer]["msg_area"]
+        ts   = ts or datetime.now().strftime("%H:%M")
+        area.config(state="normal")
+        area.insert("end", f"{speaker}\n", "recv_name")
+        if offline:
+            area.insert("end", f"  📦 {text}  \n", "offline_note")
+        else:
+            area.insert("end", f"  {text}  \n", "recv_bubble")
+        area.insert("end", f"  {ts}\n", "recv_ts")
         area.config(state="disabled")
         area.see("end")
