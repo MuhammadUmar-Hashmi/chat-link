@@ -1,0 +1,4 @@
+# Only needed on the machine that builds the .exe
+# Everything else (socket, threading, json, sqlite3, tkinter, queue, hashlib)
+# is Python standard library.
+pyinstaller
