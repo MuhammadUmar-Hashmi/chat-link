@@ -87,15 +87,15 @@ class ChatLinkApp:
 
     # ── connection ────────────────────────────────────────────────────────────
 
-    def _connect(self, ip: str) -> bool:
+    def _connect(self, ip: str, port: int = 5000) -> bool:
         """Open TCP connection and start the receiver thread."""
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(5)
-            sock.connect((ip, config.PORT))
+            sock.connect((ip, port))
             sock.settimeout(None)
             self._sock = sock
-            self._start_receiver()   # start reading immediately
+            self._start_receiver()
             return True
         except (ConnectionRefusedError, TimeoutError, OSError):
             return False
@@ -143,34 +143,34 @@ class ChatLinkApp:
 
     # ── login / register clicks ───────────────────────────────────────────────
 
-    def _ensure_connected(self, ip: str) -> bool:
+    def _ensure_connected(self, ip: str, port: int = 5000) -> bool:
         """Connect if not already connected. Shows error on the login frame."""
         if self._sock:
             return True
-        if self._connect(ip):
+        if self._connect(ip, port):
             return True
         self._login_frame.show_error(
-            f"Cannot reach server at {ip}:{config.PORT}\n"
+            f"Cannot reach server at {ip}:{port}\n"
             "Make sure the server is running and you are on the same network."
         )
         return False
 
-    def _handle_login_click(self, ip: str, username: str, password: str):
+    def _handle_login_click(self, ip: str, username: str, password: str, port: int = 5000):
         if not username or not password:
             self._login_frame.show_error("Username and password are required.")
             return
-        if not self._ensure_connected(ip):
+        if not self._ensure_connected(ip, port):
             return
         self._send_json({"type": "login", "username": username, "password": password})
 
-    def _handle_register_click(self, ip: str, username: str, password: str):
+    def _handle_register_click(self, ip: str, username: str, password: str, port: int = 5000):
         if not username or not password:
             self._login_frame.show_error("Username and password are required.")
             return
         if len(password) < 4:
             self._login_frame.show_error("Password must be at least 4 characters.")
             return
-        if not self._ensure_connected(ip):
+        if not self._ensure_connected(ip, port):
             return
         self._send_json({"type": "register", "username": username, "password": password})
 

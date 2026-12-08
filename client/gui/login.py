@@ -125,17 +125,21 @@ class _ScrollableFrame(tk.Frame):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class _BaseScreen(tk.Frame):
-    def __init__(self, master, server_ip: str):
+    def __init__(self, master, server_ip: str, port: int = 5000):
         super().__init__(master, bg=BG)
-        self._server_ip = server_ip
-        self._show_ip   = (server_ip == "127.0.0.1")
-        self._ip_var    = tk.StringVar(value=server_ip)
+        self._server_ip  = server_ip
+        self._show_ip    = (server_ip == "127.0.0.1")
+        self._ip_var     = tk.StringVar(value=server_ip)
+        self._port_var   = tk.StringVar(value=str(port))
         self._status_lbl: tk.Label | None = None
 
     def _make_ip_field(self, card):
         if self._show_ip:
             _lbl(card, "Server IP").pack(fill="x", pady=(0, 2))
-            _entry(card, self._ip_var).pack(fill="x", ipady=5, pady=(0, 12))
+            _entry(card, self._ip_var).pack(fill="x", ipady=5, pady=(0, 8))
+
+            _lbl(card, "Port").pack(fill="x", pady=(0, 2))
+            _entry(card, self._port_var).pack(fill="x", ipady=5, pady=(0, 12))
 
     def _make_status(self, card) -> tk.Label:
         var = tk.StringVar()
@@ -167,10 +171,10 @@ class _BaseScreen(tk.Frame):
 
 class LoginScreen(_BaseScreen):
     def __init__(self, master, on_login, on_go_register,
-                 server_ip="127.0.0.1", prefill_success=""):
-        super().__init__(master, server_ip)
-        self._on_login       = on_login
-        self._on_go_register = on_go_register
+                 server_ip="127.0.0.1", port=5000, prefill_success=""):
+        super().__init__(master, server_ip, port)
+        self._on_login        = on_login
+        self._on_go_register  = on_go_register
         self._prefill_success = prefill_success
         self._build()
 
@@ -240,13 +244,18 @@ class LoginScreen(_BaseScreen):
         u  = self._user_var.get().strip()
         p  = self._pass_var.get()
         ip = self._ip_var.get().strip()
+        try:
+            port = int(self._port_var.get().strip())
+        except ValueError:
+            self.show_error("Port must be a number.")
+            return
         if not u:
             self.show_error("Enter your username.")
             return
         if not p:
             self.show_error("Enter your password.")
             return
-        self._on_login(ip, u, p)
+        self._on_login(ip, u, p, port)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -254,8 +263,8 @@ class LoginScreen(_BaseScreen):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class RegisterScreen(_BaseScreen):
-    def __init__(self, master, on_register, on_go_login, server_ip="127.0.0.1"):
-        super().__init__(master, server_ip)
+    def __init__(self, master, on_register, on_go_login, server_ip="127.0.0.1", port=5000):
+        super().__init__(master, server_ip, port)
         self._on_register = on_register
         self._on_go_login = on_go_login
         self._build()
@@ -409,7 +418,12 @@ class RegisterScreen(_BaseScreen):
             return
 
         # Pass the callback — LoginFrame will clear fields and switch on success
-        self._on_register(ip, u, p)
+        try:
+            port = int(self._port_var.get().strip())
+        except ValueError:
+            self.show_error("Port must be a number.")
+            return
+        self._on_register(ip, u, p, port)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -418,11 +432,12 @@ class RegisterScreen(_BaseScreen):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class LoginFrame(tk.Frame):
-    def __init__(self, master, on_login, on_register, server_ip="127.0.0.1"):
+    def __init__(self, master, on_login, on_register, server_ip="127.0.0.1", port=5000):
         super().__init__(master, bg=BG)
         self._on_login     = on_login
         self._on_register  = on_register
         self._server_ip    = server_ip
+        self._port         = port
         self._current: _BaseScreen | None = None
         self._show_login()
 
@@ -436,6 +451,7 @@ class LoginFrame(tk.Frame):
             on_login=self._on_login,
             on_go_register=self._show_register,
             server_ip=self._server_ip,
+            port=self._port,
             prefill_success=success_msg,
         )
         self._current.pack(fill="both", expand=True)
@@ -448,6 +464,7 @@ class LoginFrame(tk.Frame):
             on_register=self._on_register_wrap,
             on_go_login=self._show_login,
             server_ip=self._server_ip,
+            port=self._port,
         )
         self._current.pack(fill="both", expand=True)
 

@@ -4,29 +4,25 @@ config.py — the ONLY file you edit before building ChatLink.exe
 ─────────────────────────────────────────────────────────────
 HOW IT WORKS
 ─────────────────────────────────────────────────────────────
-SERVER_IP is baked into the .exe at build time.
-Everyone who runs the .exe automatically connects to this IP.
-They never type or see it.
+When SERVER_IP = "127.0.0.1"  → dev mode: IP + Port fields shown on login screen
+When SERVER_IP = anything else → fields hidden, values baked into the exe
 
-STEPS:
-  1. On the server laptop open a terminal and run:
-         ipconfig
-     Look for "IPv4 Address" under Wi-Fi or Ethernet, e.g. 192.168.1.10
+SAME NETWORK (lab / hotspot)
+─────────────────────────────
+  Set SERVER_IP to the server laptop's LAN IP (e.g. 192.168.1.17)
+  Leave PORT = 5000
+  Rebuild the zip / exe and share it.
 
-  2. Paste that address as SERVER_IP below.
-
-  3. Run build_exe.bat — this produces client/dist/ChatLink.exe
-
-  4. Copy ChatLink.exe to every other laptop. Done.
-     As long as everyone is on the same Wi-Fi / network,
-     double-clicking the exe connects them straight to the server.
-
-NOTE: If 127.0.0.1 is set here, the IP field is shown on the login
-      screen (useful for local testing). Any other IP hides the field.
+DIFFERENT NETWORK (over internet via ngrok)
+────────────────────────────────────────────
+  Leave SERVER_IP = "127.0.0.1" and PORT = 5000 in this file.
+  When the client launches it will show the IP and Port fields.
+  Friends type the ngrok host and port that server_ngrok.py prints.
+  No rebuild needed — the fields are always visible in dev mode.
 ─────────────────────────────────────────────────────────────
 """
 
-SERVER_IP = "127.0.0.1"   # local dev — change to LAN IP before rebuilding .exe
+SERVER_IP = "127.0.0.1"   # "127.0.0.1" = show fields on login (dev/ngrok mode)
 PORT      = 5000
 BUFFER    = 4096
 APP_TITLE = "ChatLink"
