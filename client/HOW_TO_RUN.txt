@@ -1,0 +1,47 @@
+=============================================
+  ChatLink — How to Run
+  FAST-NUCES CN Lab Project
+=============================================
+
+STEP 1 — Install Python (one time only, free)
+──────────────────────────────────────────────
+  Option A (easiest):
+    Open Microsoft Store on your laptop
+    Search: Python 3
+    Click Install
+
+  Option B:
+    Go to https://www.python.org/downloads/
+    Download and run the installer
+    IMPORTANT: tick "Add Python to PATH" before clicking Install
+
+STEP 2 — Extract this zip
+──────────────────────────
+  Right-click ChatLink_v1.zip → Extract All
+  Put the ChatLink folder anywhere (Desktop is fine)
+
+STEP 3 — Run ChatLink
+──────────────────────
+  Open the ChatLink folder
+  Double-click:  START_CHATLINK.bat
+
+  A chat window will open.
+  Register an account, then Log In.
+
+REQUIREMENTS
+────────────
+  • Python 3 installed (see Step 1)
+  • Connected to the same Wi-Fi as the server laptop
+  • Server laptop must be running server.py
+
+TROUBLESHOOTING
+───────────────
+  "Cannot reach server"
+    → Make sure you are on the same Wi-Fi network
+    → Ask the server person to confirm server.py is running
+
+  Window does not open / closes instantly
+    → Run START_CHATLINK.bat, read the error message
+    → Make sure Python is installed correctly
+
+=============================================
