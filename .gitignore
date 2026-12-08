@@ -9,10 +9,13 @@ dist/
 build/
 *.spec
 
-# PyInstaller output
+# PyInstaller output — build artifacts only, not the final exe
 client/dist/
 client/build/
 client/*.spec
+
+# The root-level ChatLink.exe IS committed so it can be shared
+# (tracked via git lfs or directly — 11 MB is fine for a demo repo)
 
 # Database (server creates this at runtime — don't commit data)
 server/chatlink.db

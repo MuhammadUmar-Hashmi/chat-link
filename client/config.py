@@ -26,7 +26,7 @@ NOTE: If 127.0.0.1 is set here, the IP field is shown on the login
 ─────────────────────────────────────────────────────────────
 """
 
-SERVER_IP = "127.0.0.1"   # <── change to server laptop's LAN IP before building .exe
+SERVER_IP = "127.0.0.1"   # local dev — change to LAN IP before rebuilding .exe
 PORT      = 5000
 BUFFER    = 4096
 APP_TITLE = "ChatLink"
