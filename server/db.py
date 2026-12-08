@@ -18,7 +18,7 @@ def _connect():
 
 
 def init_db():
-    """Create tables if they don't exist yet."""
+    """Create tables if they don't exist yet. Safe to call on existing DB."""
     conn = _connect()
     cur = conn.cursor()
     cur.executescript("""
@@ -35,9 +35,16 @@ def init_db():
             receiver   TEXT NOT NULL,
             text       TEXT NOT NULL,
             sent_at    TEXT DEFAULT (datetime('now')),
-            delivered  INTEGER DEFAULT 0
+            delivered  INTEGER DEFAULT 0,
+            read_at    TEXT DEFAULT NULL
         );
     """)
+    # Add read_at to existing databases that predate this column
+    try:
+        cur.execute("ALTER TABLE messages ADD COLUMN read_at TEXT DEFAULT NULL")
+        conn.commit()
+    except Exception:
+        pass  # column already exists
     conn.commit()
     conn.close()
     print("[DB] Database ready.")
@@ -100,15 +107,30 @@ def check_login(username: str, password: str) -> tuple[bool, str]:
         conn.close()
 
 
-def save_message(sender: str, receiver: str, text: str):
-    """Save a message that could not be delivered (offline receiver)."""
+def save_message(sender: str, receiver: str, text: str) -> int:
+    """Save a message that could not be delivered (offline receiver). Returns message id."""
     conn = _connect()
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO messages (sender, receiver, text, delivered) VALUES (?, ?, ?, 0)",
         (sender, receiver, text),
     )
     conn.commit()
+    msg_id = cur.lastrowid
     conn.close()
+    return msg_id
+
+
+def save_delivered_message(sender: str, receiver: str, text: str) -> int:
+    """Save a message that was delivered live. Returns the new message id."""
+    conn = _connect()
+    cur = conn.execute(
+        "INSERT INTO messages (sender, receiver, text, delivered) VALUES (?, ?, ?, 1)",
+        (sender, receiver, text),
+    )
+    conn.commit()
+    msg_id = cur.lastrowid
+    conn.close()
+    return msg_id
 
 
 def get_offline_messages(username: str) -> list[dict]:
@@ -131,6 +153,38 @@ def mark_delivered(message_ids: list[int]):
     conn.executemany(
         "UPDATE messages SET delivered = 1 WHERE id = ?",
         [(mid,) for mid in message_ids],
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_history(user_a: str, user_b: str, limit: int = 50) -> list[dict]:
+    """Return the last `limit` messages between two users, oldest first."""
+    conn = _connect()
+    rows = conn.execute(
+        """
+        SELECT id, sender, receiver, text, sent_at
+        FROM messages
+        WHERE ((sender = ? AND receiver = ?) OR (sender = ? AND receiver = ?))
+          AND delivered = 1
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (user_a, user_b, user_b, user_a, limit),
+    ).fetchall()
+    conn.close()
+    return list(reversed([dict(r) for r in rows]))
+
+
+def mark_read(sender: str, receiver: str):
+    """Mark all messages from sender to receiver as read (set read_at)."""
+    conn = _connect()
+    conn.execute(
+        """
+        UPDATE messages SET read_at = datetime('now')
+        WHERE sender = ? AND receiver = ? AND read_at IS NULL
+        """,
+        (sender, receiver),
     )
     conn.commit()
     conn.close()

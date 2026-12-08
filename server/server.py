@@ -106,15 +106,26 @@ def handle_private(sender: str, data: dict):
         target_conn = online_users.get(to)
 
     if target_conn:
+        # Save as delivered immediately
+        msg_id = db.save_delivered_message(sender, to, text)
         send_json(target_conn, {
-            "type":  "private",
-            "from":  sender,
-            "text":  text,
-            "ts":    timestamp(),
+            "type":   "private",
+            "from":   sender,
+            "text":   text,
+            "ts":     timestamp(),
+            "msg_id": msg_id,
         })
+        # Tell sender it was delivered
+        with online_lock:
+            sender_conn = online_users.get(sender)
+        if sender_conn:
+            send_json(sender_conn, {
+                "type":   "receipt",
+                "status": "delivered",
+                "msg_id": msg_id,
+            })
     else:
-        # Receiver offline — store and notify sender
-        db.save_message(sender, to, text)
+        msg_id = db.save_message(sender, to, text)
         with online_lock:
             sender_conn = online_users.get(sender)
         if sender_conn:
@@ -122,7 +133,32 @@ def handle_private(sender: str, data: dict):
                 "type":     "offline",
                 "username": to,
                 "message":  f"{to} is offline. Message saved.",
+                "msg_id":   msg_id,
             })
+
+
+def handle_get_history(conn: socket.socket, username: str, data: dict):
+    peer = data.get("with", "").lower()
+    if not peer:
+        return
+    messages = db.get_history(username, peer, limit=50)
+    payload = []
+    for m in messages:
+        payload.append({
+            "from":       m["sender"],
+            "text":       m["text"],
+            "ts":         m["sent_at"][:16],
+            "sent_by_me": m["sender"] == username,
+        })
+    send_json(conn, {"type": "history", "with": peer, "messages": payload})
+
+
+def handle_typing(sender: str, data: dict):
+    to = data.get("to", "").lower()
+    with online_lock:
+        target = online_users.get(to)
+    if target:
+        send_json(target, {"type": "typing", "from": sender})
 
 
 def handle_disconnect(username: str | None):
@@ -174,6 +210,29 @@ def client_thread(conn: socket.socket, addr):
                         handle_private(username, data)
                     else:
                         send_json(conn, {"type": "error", "message": "Not logged in."})
+                elif msg_type == "get_history":
+                    if username:
+                        handle_get_history(conn, username, data)
+                    else:
+                        send_json(conn, {"type": "error", "message": "Not logged in."})
+                elif msg_type == "read_receipt":
+                    if username:
+                        peer = data.get("with", "").lower()
+                        if peer:
+                            db.mark_read(sender=peer, receiver=username)
+                            with online_lock:
+                                peer_conn = online_users.get(peer)
+                            if peer_conn:
+                                send_json(peer_conn, {
+                                    "type":   "receipt",
+                                    "status": "read",
+                                    "with":   username,
+                                })
+                elif msg_type == "typing":
+                    if username:
+                        handle_typing(username, data)
+                elif msg_type == "ping":
+                    send_json(conn, {"type": "pong"})
                 else:
                     send_json(conn, {"type": "error", "message": f"Unknown message type: {msg_type}"})
 

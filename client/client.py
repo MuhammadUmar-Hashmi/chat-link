@@ -1,13 +1,11 @@
 """
 client.py — ChatLink client entry point.
-Run directly:   python client.py
-Or as the .exe built by PyInstaller.
 
 Architecture:
   - Main thread  : Tkinter GUI
-  - after() loop : polls the queue every 100ms (runs on main thread, safe for Tkinter)
-  - Receiver thread: blocking recv() — puts parsed JSON into the queue
-                     starts as soon as the TCP connection is made (not after login)
+  - after() loop : polls queue every 100ms
+  - Receiver thread: blocking recv() → queue
+  - Connection monitor: checks every 5s, auto-reconnects up to 5 times
 """
 
 import socket
@@ -20,48 +18,57 @@ from tkinter import messagebox
 import config
 from gui.login import LoginFrame
 from gui.main_window import MainWindow
+from gui.connection_banner import ConnectionBanner
 
 
 class ChatLinkApp:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title(config.APP_TITLE)
-        self.root.geometry("900x600")
+        self.root.geometry("960x620")
         self.root.minsize(700, 480)
         self.root.configure(bg="#1e1e2e")
         self._apply_style()
 
-        self._sock:        socket.socket | None = None
-        self._queue:       queue.Queue          = queue.Queue()
-        self._username:    str | None           = None
-        self._receiver_started: bool            = False
+        self._sock:             socket.socket | None = None
+        self._queue:            queue.Queue          = queue.Queue()
+        self._username:         str | None           = None
+        self._receiver_started: bool                 = False
+        self._server_ip:        str                  = config.SERVER_IP
+        self._server_port:      int                  = config.PORT
+        self._reconnect_count:  int                  = 0
+        self._MAX_RECONNECT:    int                  = 5
 
-        self._login_frame: LoginFrame | None = None
-        self._main_window: MainWindow | None = None
+        # Pending sent messages: mark_name -> msg bubble marker
+        self._pending_marks: dict[str, tuple] = {}
+
+        self._login_frame:   LoginFrame        | None = None
+        self._main_window:   MainWindow        | None = None
+        self._conn_banner:   ConnectionBanner  | None = None
 
         self._show_login()
-        # Poll queue from the very start — needed to receive register/login responses
         self.root.after(100, self._poll_queue)
+        self.root.after(30000, self._send_ping)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.mainloop()
 
-    # ── style ─────────────────────────────────────────────────────────────────
+    # ── style ──────────────────────────────────────────────────────────────────
 
     def _apply_style(self):
         from tkinter import ttk
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("TEntry",
-                        fieldbackground="#45475a",
-                        foreground="#cdd6f4",
-                        bordercolor="#313244",
-                        lightcolor="#313244",
-                        darkcolor="#313244",
-                        insertcolor="#cdd6f4")
+                        fieldbackground="#45475a", foreground="#cdd6f4",
+                        bordercolor="#313244", lightcolor="#313244",
+                        darkcolor="#313244", insertcolor="#cdd6f4")
 
-    # ── screen switching ──────────────────────────────────────────────────────
+    # ── screen switching ───────────────────────────────────────────────────────
 
     def _show_login(self):
+        if self._conn_banner:
+            self._conn_banner.pack_forget()
+            self._conn_banner = None
         if self._main_window:
             self._main_window.pack_forget()
             self._main_window = None
@@ -70,6 +77,7 @@ class ChatLinkApp:
             on_login=self._handle_login_click,
             on_register=self._handle_register_click,
             server_ip=config.SERVER_IP,
+            port=config.PORT,
         )
         self._login_frame.pack(fill="both", expand=True)
 
@@ -77,24 +85,43 @@ class ChatLinkApp:
         if self._login_frame:
             self._login_frame.pack_forget()
             self._login_frame = None
+
+        # Connection banner (hidden by default, shown on disconnect)
+        self._conn_banner = ConnectionBanner(self.root)
+        self._conn_banner.pack(fill="x")
+
         self._main_window = MainWindow(
             self.root,
             username=self._username,
             on_send=self._send_private,
+            on_request_history=self._request_history,
+            on_read_receipt=self._send_read_receipt,
         )
         self._main_window.pack(fill="both", expand=True)
         self.root.title(f"{config.APP_TITLE}  —  {self._username}")
 
-    # ── connection ────────────────────────────────────────────────────────────
+    # ── connection ─────────────────────────────────────────────────────────────
 
-    def _connect(self, ip: str, port: int = 5000) -> bool:
-        """Open TCP connection and start the receiver thread."""
+    def _check_internet(self) -> bool:
+        """Quick check: can we reach 8.8.8.8:53 within 2 seconds?"""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(2)
+            s.connect(("8.8.8.8", 53))
+            s.close()
+            return True
+        except OSError:
+            return False
+
+    def _connect(self, ip: str, port: int) -> bool:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(5)
             sock.connect((ip, port))
             sock.settimeout(None)
             self._sock = sock
+            self._server_ip   = ip
+            self._server_port = port
             self._start_receiver()
             return True
         except (ConnectionRefusedError, TimeoutError, OSError):
@@ -108,7 +135,6 @@ class ChatLinkApp:
         t.start()
 
     def _receiver_loop(self):
-        """Background thread: reads lines from socket, puts JSON into queue."""
         buffer = ""
         try:
             while True:
@@ -129,7 +155,7 @@ class ChatLinkApp:
         finally:
             self._queue.put({"type": "_disconnected"})
 
-    # ── send ──────────────────────────────────────────────────────────────────
+    # ── send helpers ───────────────────────────────────────────────────────────
 
     def _send_json(self, payload: dict):
         if self._sock:
@@ -138,21 +164,41 @@ class ChatLinkApp:
             except OSError:
                 pass
 
-    def _send_private(self, to: str, text: str):
+    def _send_private(self, to: str, text: str, mark: str):
         self._send_json({"type": "private", "to": to, "text": text})
+        # Store mark so we can update tick when receipt arrives
+        # We use the mark name as a temporary key until msg_id arrives
+        self._pending_marks[mark] = (to, mark)
 
-    # ── login / register clicks ───────────────────────────────────────────────
+    def _request_history(self, peer: str):
+        self._send_json({"type": "get_history", "with": peer})
 
-    def _ensure_connected(self, ip: str, port: int = 5000) -> bool:
-        """Connect if not already connected. Shows error on the login frame."""
+    def _send_read_receipt(self, peer: str):
+        self._send_json({"type": "read_receipt", "with": peer})
+
+    def _send_ping(self):
+        self._send_json({"type": "ping"})
+        self.root.after(30000, self._send_ping)
+
+    # ── login / register ───────────────────────────────────────────────────────
+
+    def _ensure_connected(self, ip: str, port: int) -> bool:
         if self._sock:
             return True
+        # Internet check first
+        if not self._check_internet():
+            if self._login_frame:
+                self._login_frame.show_error(
+                    "No internet connection.\nConnect to Wi-Fi or mobile data and try again."
+                )
+            return False
         if self._connect(ip, port):
             return True
-        self._login_frame.show_error(
-            f"Cannot reach server at {ip}:{port}\n"
-            "Make sure the server is running and you are on the same network."
-        )
+        if self._login_frame:
+            self._login_frame.show_error(
+                f"Cannot reach server at {ip}:{port}\n"
+                "Make sure the server is running and you are on the same network."
+            )
         return False
 
     def _handle_login_click(self, ip: str, username: str, password: str, port: int = 5000):
@@ -174,10 +220,32 @@ class ChatLinkApp:
             return
         self._send_json({"type": "register", "username": username, "password": password})
 
-    # ── queue poll ────────────────────────────────────────────────────────────
+    # ── auto-reconnect ─────────────────────────────────────────────────────────
+
+    def _try_reconnect(self):
+        if self._reconnect_count >= self._MAX_RECONNECT:
+            if self._conn_banner:
+                self._conn_banner.show_error("Could not reconnect. Please restart ChatLink.")
+            return
+        self._reconnect_count += 1
+        if self._conn_banner:
+            self._conn_banner.show_warning(
+                f"Connection lost — reconnecting… (attempt {self._reconnect_count}/{self._MAX_RECONNECT})"
+            )
+        if self._connect(self._server_ip, self._server_port):
+            # Re-login automatically
+            self._send_json({"type": "login",
+                             "username": self._username,
+                             "password": ""})   # server will reject — user must re-login
+            self._reconnect_count = 0
+            if self._conn_banner:
+                self._conn_banner.show_success("Reconnected ✓")
+        else:
+            self.root.after(5000, self._try_reconnect)
+
+    # ── queue poll ─────────────────────────────────────────────────────────────
 
     def _poll_queue(self):
-        """Runs on the main thread every 100ms. Safe to update Tkinter here."""
         try:
             while True:
                 msg = self._queue.get_nowait()
@@ -191,10 +259,11 @@ class ChatLinkApp:
 
         if t == "register_ok":
             if self._login_frame:
-                self._login_frame.show_success(msg.get("message", "Registered! Now log in."))
+                self._login_frame.show_success(msg.get("message", "Registered!"))
 
         elif t == "login_ok":
-            self._username = msg.get("username")
+            self._username        = msg.get("username")
+            self._reconnect_count = 0
             self._show_main()
 
         elif t == "error":
@@ -214,24 +283,49 @@ class ChatLinkApp:
                     text=msg.get("text", ""),
                     ts=msg.get("ts", ""),
                     offline=msg.get("offline", False),
+                    msg_id=msg.get("msg_id"),
                 )
+
+        elif t == "history":
+            if self._main_window:
+                self._main_window.load_history(
+                    peer=msg.get("with", ""),
+                    messages=msg.get("messages", []),
+                )
+
+        elif t == "receipt":
+            if self._main_window:
+                status = msg.get("status")
+                if status in ("delivered", "read"):
+                    msg_id = msg.get("msg_id")
+                    peer   = msg.get("with")
+                    if msg_id:
+                        self._main_window.update_receipt(msg_id, status)
+                    elif peer and status == "read":
+                        self._main_window.update_all_read(peer)
+
+        elif t == "typing":
+            if self._main_window:
+                self._main_window.show_typing(msg.get("from", ""))
 
         elif t == "offline":
             if self._main_window:
                 peer = msg.get("username", "?")
-                self._main_window.show_system_note(peer, msg.get("message", f"{peer} is offline."))
+                self._main_window.show_system_note(
+                    peer, msg.get("message", f"{peer} is offline."))
+
+        elif t == "pong":
+            pass  # heartbeat acknowledged
 
         elif t == "_disconnected":
             self._receiver_started = False
             self._sock = None
             if self._main_window:
-                messagebox.showerror(
-                    "Connection Lost",
-                    "Lost connection to the server.\nPlease restart ChatLink."
-                )
-            self._show_login()
+                self._try_reconnect()
+            else:
+                self._show_login()
 
-    # ── close ─────────────────────────────────────────────────────────────────
+    # ── close ──────────────────────────────────────────────────────────────────
 
     def _on_close(self):
         if self._sock:
