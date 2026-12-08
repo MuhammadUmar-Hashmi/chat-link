@@ -4,9 +4,10 @@ Run directly:   python client.py
 Or as the .exe built by PyInstaller.
 
 Architecture:
-  - Main thread: Tkinter GUI + after() poll loop
-  - Receiver thread: blocking socket.recv(), puts parsed JSON into a queue
-  - No direct GUI calls from the receiver thread (not thread-safe)
+  - Main thread  : Tkinter GUI
+  - after() loop : polls the queue every 100ms (runs on main thread, safe for Tkinter)
+  - Receiver thread: blocking recv() — puts parsed JSON into the queue
+                     starts as soon as the TCP connection is made (not after login)
 """
 
 import socket
@@ -30,14 +31,17 @@ class ChatLinkApp:
         self.root.configure(bg="#1e1e2e")
         self._apply_style()
 
-        self._sock:   socket.socket | None = None
-        self._queue:  queue.Queue          = queue.Queue()
-        self._username: str | None         = None
+        self._sock:        socket.socket | None = None
+        self._queue:       queue.Queue          = queue.Queue()
+        self._username:    str | None           = None
+        self._receiver_started: bool            = False
 
         self._login_frame: LoginFrame | None = None
         self._main_window: MainWindow | None = None
 
         self._show_login()
+        # Poll queue from the very start — needed to receive register/login responses
+        self.root.after(100, self._poll_queue)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.mainloop()
 
@@ -60,12 +64,13 @@ class ChatLinkApp:
     def _show_login(self):
         if self._main_window:
             self._main_window.pack_forget()
+            self._main_window = None
         self._login_frame = LoginFrame(
             self.root,
             on_login=self._handle_login_click,
             on_register=self._handle_register_click,
+            server_ip=config.SERVER_IP,
         )
-        self._login_frame.set_ip(config.SERVER_IP)
         self._login_frame.pack(fill="both", expand=True)
 
     def _show_main(self):
@@ -79,27 +84,31 @@ class ChatLinkApp:
         )
         self._main_window.pack(fill="both", expand=True)
         self.root.title(f"{config.APP_TITLE}  —  {self._username}")
-        # Start polling the message queue
-        self.root.after(100, self._poll_queue)
 
     # ── connection ────────────────────────────────────────────────────────────
 
     def _connect(self, ip: str) -> bool:
+        """Open TCP connection and start the receiver thread."""
         try:
-            self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self._sock.settimeout(5)
-            self._sock.connect((ip, config.PORT))
-            self._sock.settimeout(None)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5)
+            sock.connect((ip, config.PORT))
+            sock.settimeout(None)
+            self._sock = sock
+            self._start_receiver()   # start reading immediately
             return True
-        except (ConnectionRefusedError, OSError) as e:
-            self._sock = None
+        except (ConnectionRefusedError, TimeoutError, OSError):
             return False
 
     def _start_receiver(self):
+        if self._receiver_started:
+            return
+        self._receiver_started = True
         t = threading.Thread(target=self._receiver_loop, daemon=True)
         t.start()
 
     def _receiver_loop(self):
+        """Background thread: reads lines from socket, puts JSON into queue."""
         buffer = ""
         try:
             while True:
@@ -120,7 +129,7 @@ class ChatLinkApp:
         finally:
             self._queue.put({"type": "_disconnected"})
 
-    # ── send helpers ──────────────────────────────────────────────────────────
+    # ── send ──────────────────────────────────────────────────────────────────
 
     def _send_json(self, payload: dict):
         if self._sock:
@@ -134,37 +143,41 @@ class ChatLinkApp:
 
     # ── login / register clicks ───────────────────────────────────────────────
 
+    def _ensure_connected(self, ip: str) -> bool:
+        """Connect if not already connected. Shows error on the login frame."""
+        if self._sock:
+            return True
+        if self._connect(ip):
+            return True
+        self._login_frame.show_error(
+            f"Cannot reach server at {ip}:{config.PORT}\n"
+            "Make sure the server is running and you are on the same network."
+        )
+        return False
+
     def _handle_login_click(self, ip: str, username: str, password: str):
-        if not ip or not username or not password:
-            self._login_frame.show_error("All fields are required.")
+        if not username or not password:
+            self._login_frame.show_error("Username and password are required.")
             return
-        if not self._sock and not self._connect(ip):
-            self._login_frame.show_error(
-                f"Cannot reach server at {ip}:{config.PORT}.\n"
-                "Check the IP and make sure the server is running."
-            )
+        if not self._ensure_connected(ip):
             return
         self._send_json({"type": "login", "username": username, "password": password})
-        # Response handled in _poll_queue
 
     def _handle_register_click(self, ip: str, username: str, password: str):
-        if not ip or not username or not password:
-            self._login_frame.show_error("All fields are required.")
+        if not username or not password:
+            self._login_frame.show_error("Username and password are required.")
             return
         if len(password) < 4:
             self._login_frame.show_error("Password must be at least 4 characters.")
             return
-        if not self._sock and not self._connect(ip):
-            self._login_frame.show_error(
-                f"Cannot reach server at {ip}:{config.PORT}.\n"
-                "Check the IP and make sure the server is running."
-            )
+        if not self._ensure_connected(ip):
             return
         self._send_json({"type": "register", "username": username, "password": password})
 
-    # ── queue poll (runs on main/GUI thread) ──────────────────────────────────
+    # ── queue poll ────────────────────────────────────────────────────────────
 
     def _poll_queue(self):
+        """Runs on the main thread every 100ms. Safe to update Tkinter here."""
         try:
             while True:
                 msg = self._queue.get_nowait()
@@ -178,11 +191,10 @@ class ChatLinkApp:
 
         if t == "register_ok":
             if self._login_frame:
-                self._login_frame.show_error("✅  " + msg.get("message", "Registered! Now log in."))
+                self._login_frame.show_success(msg.get("message", "Registered! Now log in."))
 
         elif t == "login_ok":
             self._username = msg.get("username")
-            self._start_receiver()
             self._show_main()
 
         elif t == "error":
@@ -210,11 +222,13 @@ class ChatLinkApp:
                 self._main_window.show_system_note(peer, msg.get("message", f"{peer} is offline."))
 
         elif t == "_disconnected":
-            messagebox.showerror(
-                "Connection Lost",
-                "The connection to the server was lost.\nPlease restart ChatLink."
-            )
+            self._receiver_started = False
             self._sock = None
+            if self._main_window:
+                messagebox.showerror(
+                    "Connection Lost",
+                    "Lost connection to the server.\nPlease restart ChatLink."
+                )
             self._show_login()
 
     # ── close ─────────────────────────────────────────────────────────────────
