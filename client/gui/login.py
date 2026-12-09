@@ -468,10 +468,10 @@ class LoginFrame(tk.Frame):
         )
         self._current.pack(fill="both", expand=True)
 
-    def _on_register_wrap(self, ip, username, password):
+    def _on_register_wrap(self, ip, username, password, port=5000):
         """Intercept: store the register screen ref so we can clear it on success."""
         self._pending_register_screen = self._current
-        self._on_register(ip, username, password)
+        self._on_register(ip, username, password, port)
 
     # ── called by client.py ───────────────────────────────────────────────────
 
