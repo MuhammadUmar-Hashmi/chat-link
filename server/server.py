@@ -17,7 +17,7 @@ HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", 5000))  # Railway sets $PORT, local defaults to 5000
 
 print(f"[STARTUP] ChatLink server starting on {HOST}:{PORT}")
-print(f"[STARTUP] DB path: {__import__('db').DB_PATH}")
+print(f"[STARTUP] DB path: {__import__('db').DB_PATH if not db.USE_POSTGRES else 'PostgreSQL'}")
 
 # username (lowercase) -> socket connection
 online_users: dict[str, socket.socket] = {}
@@ -35,13 +35,17 @@ def send_json(conn: socket.socket, payload: dict):
 
 
 def broadcast_user_list():
-    """Push the current online-users list to every connected client."""
+    """Push updated user list (all registered + online status) to every connected client."""
     with online_lock:
-        users = list(online_users.keys())
-        targets = list(online_users.values())
-    msg = {"type": "users", "online": users}
-    for conn in targets:
-        send_json(conn, msg)
+        online  = set(online_users.keys())
+        targets = {u: c for u, c in online_users.items()}
+    all_users = db.get_all_users()
+    for viewer, conn in targets.items():
+        users_data = [
+            {"username": u, "online": u in online}
+            for u in all_users if u != viewer
+        ]
+        send_json(conn, {"type": "all_users", "users": users_data})
 
 
 def timestamp() -> str:
@@ -87,7 +91,7 @@ def handle_login(conn: socket.socket, data: dict) -> str | None:
             "type": "private",
             "from": m["sender"],
             "text": m["text"],
-            "ts":   m["sent_at"][:16],   # "YYYY-MM-DD HH:MM"
+            "ts":   str(m["sent_at"])[:16],   # "YYYY-MM-DD HH:MM"
             "offline": True,
         })
         ids.append(m["id"])
@@ -95,6 +99,9 @@ def handle_login(conn: socket.socket, data: dict) -> str | None:
         db.mark_delivered(ids)
         print(f"[OFFLINE] Delivered {len(ids)} stored message(s) to {username}.")
 
+    # Send full user list (all registered + online status) to this client
+    handle_get_users(conn, username)
+    # Broadcast updated status to everyone else
     broadcast_user_list()
     return username
 
@@ -147,11 +154,14 @@ def handle_get_history(conn: socket.socket, username: str, data: dict):
     messages = db.get_history(username, peer, limit=50)
     payload = []
     for m in messages:
+        deleted = bool(m.get("deleted_by"))
         payload.append({
             "from":       m["sender"],
-            "text":       m["text"],
-            "ts":         m["sent_at"][:16],
+            "text":       "🗑 This message was deleted" if deleted else m["text"],
+            "ts":         str(m["sent_at"])[:16],
             "sent_by_me": m["sender"] == username,
+            "msg_id":     m["id"],
+            "deleted":    deleted,
         })
     send_json(conn, {"type": "history", "with": peer, "messages": payload})
 
@@ -162,6 +172,18 @@ def handle_typing(sender: str, data: dict):
         target = online_users.get(to)
     if target:
         send_json(target, {"type": "typing", "from": sender})
+
+
+def handle_get_users(conn: socket.socket, username: str):
+    """Send the full user list (all registered) with online status."""
+    all_users = db.get_all_users()
+    with online_lock:
+        online = set(online_users.keys())
+    users_data = []
+    for u in all_users:
+        if u != username:
+            users_data.append({"username": u, "online": u in online})
+    send_json(conn, {"type": "all_users", "users": users_data})
 
 
 def handle_disconnect(username: str | None):
@@ -231,6 +253,27 @@ def client_thread(conn: socket.socket, addr):
                                     "status": "read",
                                     "with":   username,
                                 })
+                elif msg_type == "delete_message":
+                    if username:
+                        msg_id = data.get("msg_id")
+                        if msg_id:
+                            ok, reason = db.delete_message(msg_id, username)
+                            if ok:
+                                # Notify both sender and receiver to update their UI
+                                peer = data.get("peer", "").lower()
+                                for u in [username, peer]:
+                                    with online_lock:
+                                        uc = online_users.get(u)
+                                    if uc:
+                                        send_json(uc, {
+                                            "type":   "message_deleted",
+                                            "msg_id": msg_id,
+                                        })
+                            else:
+                                send_json(conn, {"type": "error", "message": reason})
+                elif msg_type == "get_all_users":
+                    if username:
+                        handle_get_users(conn, username)
                 elif msg_type == "typing":
                     if username:
                         handle_typing(username, data)

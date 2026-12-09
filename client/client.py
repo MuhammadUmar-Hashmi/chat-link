@@ -96,6 +96,7 @@ class ChatLinkApp:
             on_send=self._send_private,
             on_request_history=self._request_history,
             on_read_receipt=self._send_read_receipt,
+            on_delete_message=self._delete_message,
         )
         self._main_window.pack(fill="both", expand=True)
         self.root.title(f"{config.APP_TITLE}  —  {self._username}")
@@ -175,6 +176,9 @@ class ChatLinkApp:
 
     def _send_read_receipt(self, peer: str):
         self._send_json({"type": "read_receipt", "with": peer})
+
+    def _delete_message(self, msg_id: int, peer: str):
+        self._send_json({"type": "delete_message", "msg_id": msg_id, "peer": peer})
 
     def _send_ping(self):
         self._send_json({"type": "ping"})
@@ -272,9 +276,9 @@ class ChatLinkApp:
             elif self._main_window:
                 messagebox.showerror("Error", msg.get("message", "Error."))
 
-        elif t == "users":
+        elif t == "all_users":
             if self._main_window:
-                self._main_window.update_user_list(msg.get("online", []))
+                self._main_window.update_user_list(msg.get("users", []))
 
         elif t == "private":
             if self._main_window:
@@ -296,13 +300,16 @@ class ChatLinkApp:
         elif t == "receipt":
             if self._main_window:
                 status = msg.get("status")
-                if status in ("delivered", "read"):
-                    msg_id = msg.get("msg_id")
-                    peer   = msg.get("with")
-                    if msg_id:
-                        self._main_window.update_receipt(msg_id, status)
-                    elif peer and status == "read":
-                        self._main_window.update_all_read(peer)
+                msg_id = msg.get("msg_id")
+                peer   = msg.get("with")
+                if msg_id and status in ("delivered", "read"):
+                    self._main_window.update_receipt(msg_id, status)
+                elif peer and status == "read":
+                    self._main_window.update_all_read(peer)
+
+        elif t == "message_deleted":
+            if self._main_window:
+                self._main_window.mark_message_deleted(msg.get("msg_id"))
 
         elif t == "typing":
             if self._main_window:

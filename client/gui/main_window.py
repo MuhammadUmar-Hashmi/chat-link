@@ -1,21 +1,16 @@
 """
 main_window.py — Chat UI shown after login.
 
-WhatsApp-style layout
-─────────────────────
-• Sent messages   → right-aligned, purple bubble  + tick marks
-• Received msgs   → left-aligned,  dark card bubble
-• Timestamps      → small grey text below each bubble
-• System notes    → centred italic grey line
-• Date separators → "Today", "Yesterday", or date between message groups
-• Typing indicator→ "sara is typing…" in chat header
-• Read receipts   → ✓ sent  ✓✓ grey delivered  ✓✓ purple read
-
-Tick mark logic
-───────────────
-  When a message is sent         → shows ✓  (single, grey)
-  When server confirms delivered → shows ✓✓ (double, grey)
-  When recipient opens the chat  → shows ✓✓ (double, purple)
+Features
+────────
+• Sent messages   → right side, purple bubble + tick marks
+• Received msgs   → left side, dark card bubble
+• Date separators → Today / Yesterday / date
+• Typing indicator→ peer is typing…
+• Read receipts   → ✓ ✓✓ grey ✓✓ purple
+• All users shown → online (🟢) and offline (⚫) in sidebar
+• Delete message  → right-click a sent bubble → Delete for me
+                    deleted messages show 🗑 "This message was deleted"
 """
 
 import tkinter as tk
@@ -39,21 +34,23 @@ C = {
     "red":         "#f38ba8",
     "yellow":      "#f9e2af",
     "blue":        "#89dceb",
+    "offline_dot": "#585b70",
 }
 
 
 class MainWindow(tk.Frame):
-    def __init__(self, master, username: str, on_send, on_request_history, on_read_receipt):
+    def __init__(self, master, username: str, on_send,
+                 on_request_history, on_read_receipt, on_delete_message):
         super().__init__(master, bg=C["bg"])
         self.username           = username
         self._on_send           = on_send
         self._on_req_history    = on_request_history
         self._on_read_receipt   = on_read_receipt
+        self._on_delete         = on_delete_message
         self._chats:            dict[str, dict] = {}
         self._active_peer:      str | None      = None
         self._unread:           dict[str, int]  = {}
-        self._online:           list[str]       = []
-        # msg_id -> (peer, mark_widget_index) for updating tick marks
+        self._all_users:        list[dict]      = []   # {username, online}
         self._msg_marks:        dict[int, tuple[str, str]] = {}
         self._toasts = ToastManager(master, on_click=self._open_chat)
         self._build()
@@ -65,18 +62,15 @@ class MainWindow(tk.Frame):
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
 
-        # Header
-        hdr = tk.Frame(sidebar, bg=C["sidebar"])
-        hdr.pack(fill="x", padx=14, pady=(18, 0))
-        tk.Label(hdr, text="💬 ChatLink",
+        tk.Label(sidebar, text="💬 ChatLink",
                  font=("Segoe UI", 14, "bold"),
-                 bg=C["sidebar"], fg=C["accent"]).pack(anchor="w")
-        tk.Label(hdr, text=f"● {self.username}",
+                 bg=C["sidebar"], fg=C["accent"]).pack(anchor="w", padx=14, pady=(18, 0))
+        tk.Label(sidebar, text=f"● {self.username}",
                  font=("Segoe UI", 9),
-                 bg=C["sidebar"], fg=C["green"]).pack(anchor="w", pady=(3, 0))
+                 bg=C["sidebar"], fg=C["green"]).pack(anchor="w", padx=14, pady=(3, 0))
 
         tk.Frame(sidebar, bg=C["card"], height=1).pack(fill="x", padx=10, pady=12)
-        tk.Label(sidebar, text="ONLINE NOW",
+        tk.Label(sidebar, text="ALL USERS",
                  font=("Segoe UI", 8, "bold"),
                  bg=C["sidebar"], fg=C["muted"]).pack(anchor="w", padx=14, pady=(0, 6))
 
@@ -93,7 +87,7 @@ class MainWindow(tk.Frame):
         self._listbox.bind("<<ListboxSelect>>", self._on_user_click)
 
         self._empty_lbl = tk.Label(
-            list_wrap, text="Waiting for others\nto come online…",
+            list_wrap, text="No other users yet",
             font=("Segoe UI", 9), bg=C["sidebar"], fg=C["muted"], justify="center",
         )
 
@@ -109,21 +103,38 @@ class MainWindow(tk.Frame):
 
     # ── user list ─────────────────────────────────────────────────────────────
 
-    def update_user_list(self, online: list[str]):
-        self._online = [u for u in online if u != self.username]
+    def update_user_list(self, users: list[dict]):
+        """
+        Accepts list of {username, online} dicts.
+        Online users shown first with 🟢, offline with ⚫.
+        """
+        self._all_users = users
         self._refresh_list()
 
     def _refresh_list(self):
         self._listbox.delete(0, "end")
-        if not self._online:
+        if not self._all_users:
             self._empty_lbl.pack(pady=10)
             return
         self._empty_lbl.pack_forget()
-        for u in self._online:
-            count = self._unread.get(u, 0)
-            badge = f"  ({count})" if count > 0 else ""
-            dot   = "🔴" if count > 0 else "🟢"
-            self._listbox.insert("end", f"  {dot} {u}{badge}")
+
+        # Sort: online first, then offline, both alphabetical
+        online_users  = sorted([u for u in self._all_users if u["online"]],
+                               key=lambda x: x["username"])
+        offline_users = sorted([u for u in self._all_users if not u["online"]],
+                               key=lambda x: x["username"])
+
+        for u in online_users + offline_users:
+            name   = u["username"]
+            count  = self._unread.get(name, 0)
+            badge  = f"  ({count})" if count > 0 else ""
+            if count > 0:
+                dot = "🔴"
+            elif u["online"]:
+                dot = "🟢"
+            else:
+                dot = "⚫"
+            self._listbox.insert("end", f"  {dot} {name}{badge}")
 
     def _on_user_click(self, _=None):
         sel = self._listbox.curselection()
@@ -132,7 +143,7 @@ class MainWindow(tk.Frame):
         raw   = self._listbox.get(sel[0])
         parts = raw.strip().split()
         peer  = next((p for p in parts
-                      if not p.startswith("(") and p not in ("🟢", "🔴")), None)
+                      if not p.startswith("(") and p not in ("🟢", "🔴", "⚫")), None)
         if peer:
             self._open_chat(peer)
 
@@ -144,16 +155,13 @@ class MainWindow(tk.Frame):
             self._refresh_list()
         if peer not in self._chats:
             self._create_panel(peer)
-            # Request history from server
             self._on_req_history(peer)
         self._show_panel(peer)
-        # Send read receipt for all messages from this peer
         self._on_read_receipt(peer)
 
     def _create_panel(self, peer: str):
         frame = tk.Frame(self._chat_area, bg=C["bg"])
 
-        # Header
         hdr = tk.Frame(frame, bg=C["sidebar"], height=52)
         hdr.pack(fill="x")
         hdr.pack_propagate(False)
@@ -168,8 +176,6 @@ class MainWindow(tk.Frame):
         tk.Label(name_col, text=peer,
                  font=("Segoe UI", 12, "bold"),
                  bg=C["sidebar"], fg=C["text"]).pack(anchor="w")
-
-        # Typing / status label — updated dynamically
         status_lbl = tk.Label(name_col, text="● online",
                               font=("Segoe UI", 8),
                               bg=C["sidebar"], fg=C["green"])
@@ -177,7 +183,6 @@ class MainWindow(tk.Frame):
 
         tk.Frame(frame, bg=C["surface"], height=1).pack(fill="x")
 
-        # Message area
         msg_area = tk.Text(
             frame, bg=C["bg"], fg=C["text"],
             font=("Segoe UI", 11), relief="flat", bd=0,
@@ -219,6 +224,10 @@ class MainWindow(tk.Frame):
         msg_area.tag_config("system",
                             foreground=C["muted"], font=("Segoe UI", 9, "italic"),
                             justify="center", spacing1=6, spacing3=6)
+        msg_area.tag_config("deleted",
+                            foreground=C["muted"], font=("Segoe UI", 10, "italic"),
+                            justify="right", lmargin1=120, rmargin=14,
+                            spacing1=4, spacing3=8)
         msg_area.tag_config("offline_note",
                             foreground=C["yellow"], font=("Segoe UI", 9, "italic"),
                             justify="left", lmargin1=14, lmargin2=14,
@@ -226,6 +235,15 @@ class MainWindow(tk.Frame):
         msg_area.tag_config("date_sep",
                             foreground=C["muted"], font=("Segoe UI", 8, "italic"),
                             justify="center", spacing1=10, spacing3=10)
+
+        # Right-click context menu for deletion
+        ctx_menu = tk.Menu(frame, tearoff=0, bg=C["card"], fg=C["text"],
+                           activebackground=C["accent"], activeforeground="#1e1e2e",
+                           relief="flat", bd=1)
+        ctx_menu.add_command(label="🗑  Delete message",
+                             command=lambda p=peer: self._delete_selected(p))
+
+        msg_area.bind("<Button-3>", lambda e, p=peer: self._show_ctx_menu(e, p, ctx_menu))
 
         # Input row
         input_bar = tk.Frame(frame, bg=C["sidebar"], pady=10)
@@ -256,15 +274,16 @@ class MainWindow(tk.Frame):
         send_btn.bind("<Leave>", lambda _: send_btn.config(bg=C["accent"]))
         entry.bind("<Return>", lambda _, p=peer: self._send(p))
 
-        # Typing indicator — hidden by default, shown by show_typing()
         self._chats[peer] = {
-            "frame":        frame,
-            "msg_area":     msg_area,
-            "input_var":    input_var,
-            "entry":        entry,
-            "status_lbl":   status_lbl,
-            "last_date":    None,   # tracks last date separator drawn
-            "typing_after": None,   # after() id for hiding typing indicator
+            "frame":           frame,
+            "msg_area":        msg_area,
+            "input_var":       input_var,
+            "entry":           entry,
+            "status_lbl":      status_lbl,
+            "last_date":       None,
+            "typing_after":    None,
+            "ctx_menu":        ctx_menu,
+            "selected_msg_id": None,  # tracks which msg was right-clicked
         }
 
     def _show_panel(self, peer: str):
@@ -275,23 +294,78 @@ class MainWindow(tk.Frame):
         self._active_peer = peer
         self._chats[peer]["entry"].focus_set()
 
+    # ── context menu / delete ─────────────────────────────────────────────────
+
+    def _show_ctx_menu(self, event, peer: str, menu: tk.Menu):
+        """Show right-click menu. Only show delete for sent messages."""
+        area = self._chats[peer]["msg_area"]
+        # Get the index at click position
+        idx  = area.index(f"@{event.x},{event.y}")
+        # Check if this position has a sent tag (only sender can delete)
+        tags = area.tag_names(idx)
+        if "sent_bubble" in tags or "sent_ts" in tags or "sent_tick_grey" in tags or "sent_tick_blue" in tags:
+            # Find the nearest msg_id by scanning marks near this position
+            self._chats[peer]["selected_msg_id"] = self._find_msg_id_at(area, idx, peer)
+            if self._chats[peer]["selected_msg_id"]:
+                menu.tk_popup(event.x_root, event.y_root)
+
+    def _find_msg_id_at(self, area: tk.Text, idx: str, peer: str) -> int | None:
+        """Find the msg_id whose mark is closest to the clicked line."""
+        click_line = int(idx.split(".")[0])
+        best_id    = None
+        best_dist  = 999
+        for msg_id, (p, mark_name) in self._msg_marks.items():
+            if p != peer:
+                continue
+            try:
+                mark_idx  = area.index(mark_name)
+                mark_line = int(mark_idx.split(".")[0])
+                dist = abs(mark_line - click_line)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_id   = msg_id
+            except Exception:
+                pass
+        return best_id if best_dist <= 4 else None
+
+    def _delete_selected(self, peer: str):
+        msg_id = self._chats[peer].get("selected_msg_id")
+        if msg_id:
+            self._on_delete(msg_id, peer)
+
+    def mark_message_deleted(self, msg_id: int):
+        """Replace a message bubble with the deleted placeholder."""
+        if msg_id not in self._msg_marks:
+            return
+        peer, mark_name = self._msg_marks[msg_id]
+        if peer not in self._chats:
+            return
+        area = self._chats[peer]["msg_area"]
+        try:
+            area.config(state="normal")
+            # Find the bubble line (3 lines before the mark: bubble, ts, tick)
+            tick_start = area.index(mark_name)
+            tick_line  = int(tick_start.split(".")[0])
+            # Delete bubble (3 lines) + tick line
+            start = f"{tick_line - 2}.0"
+            end   = f"{tick_line + 1}.0"
+            area.delete(start, end)
+            area.insert(start, "  🗑  This message was deleted\n", "deleted")
+            area.config(state="disabled")
+        except Exception:
+            pass
+
     # ── date separator ────────────────────────────────────────────────────────
 
     def _maybe_draw_date(self, peer: str, ts_str: str):
-        """Draw a date separator line if the date changed since last message."""
         try:
-            if len(ts_str) >= 10:
-                msg_date = date.fromisoformat(ts_str[:10])
-            else:
-                msg_date = date.today()
-        except ValueError:
+            msg_date = date.fromisoformat(str(ts_str)[:10])
+        except Exception:
             msg_date = date.today()
-
         last = self._chats[peer]["last_date"]
         if last == msg_date:
             return
         self._chats[peer]["last_date"] = msg_date
-
         today     = date.today()
         yesterday = date.fromordinal(today.toordinal() - 1)
         if msg_date == today:
@@ -300,7 +374,6 @@ class MainWindow(tk.Frame):
             label = "Yesterday"
         else:
             label = msg_date.strftime("%d %B %Y")
-
         area = self._chats[peer]["msg_area"]
         area.insert("end", f"\n── {label} ──\n", "date_sep")
 
@@ -311,8 +384,7 @@ class MainWindow(tk.Frame):
         if not text:
             return
         self._chats[peer]["input_var"].set("")
-        ts = datetime.now().strftime("%H:%M")
-        # Draw bubble — returns the mark name for the tick line
+        ts   = datetime.now().strftime("%H:%M")
         mark = self._draw_sent(peer, text, ts, msg_id=None)
         self._on_send(peer, text, mark)
 
@@ -328,7 +400,6 @@ class MainWindow(tk.Frame):
             preview = f"📦 {text}" if offline else text
             self._toasts.show(sender=from_user, preview=preview)
         else:
-            # Chat is open — immediately send read receipt
             self._on_read_receipt(from_user)
 
     def show_system_note(self, peer: str, note: str):
@@ -342,33 +413,32 @@ class MainWindow(tk.Frame):
         area.see("end")
 
     def load_history(self, peer: str, messages: list[dict]):
-        """Called by client.py when history arrives from server."""
         if peer not in self._chats:
             self._create_panel(peer)
         area = self._chats[peer]["msg_area"]
-        # Only load if area is empty (avoid duplicating on re-open)
         area.config(state="normal")
         if area.get("1.0", "end").strip():
             area.config(state="disabled")
             return
         area.config(state="disabled")
-
         for m in messages:
-            ts   = m.get("ts", "")
-            text = m.get("text", "")
+            ts      = str(m.get("ts", ""))
+            text    = m.get("text", "")
+            deleted = m.get("deleted", False)
+            msg_id  = m.get("msg_id")
             if m.get("sent_by_me"):
-                self._draw_sent(peer, text, ts, msg_id=None, history=True)
+                if deleted:
+                    self._draw_deleted_sent(peer)
+                else:
+                    self._draw_sent(peer, text, ts, msg_id=msg_id, history=True)
             else:
                 self._draw_received(peer, m.get("from", peer), text, ts, history=True)
-
         if messages:
-            area = self._chats[peer]["msg_area"]
-            area.see("end")
+            self._chats[peer]["msg_area"].see("end")
 
-    # ── receipt / typing ──────────────────────────────────────────────────────
+    # ── receipts / typing ─────────────────────────────────────────────────────
 
     def update_receipt(self, msg_id: int, status: str):
-        """Update tick mark for a sent message. status = 'delivered' or 'read'."""
         if msg_id not in self._msg_marks:
             return
         peer, mark_name = self._msg_marks[msg_id]
@@ -377,7 +447,6 @@ class MainWindow(tk.Frame):
         area = self._chats[peer]["msg_area"]
         try:
             area.config(state="normal")
-            # Find and replace the tick line
             start = mark_name
             end   = f"{mark_name}+1line"
             area.delete(start, end)
@@ -390,76 +459,69 @@ class MainWindow(tk.Frame):
             pass
 
     def update_all_read(self, peer: str):
-        """Mark all sent messages in a conversation as read (blue ticks)."""
-        for msg_id, (p, mark_name) in list(self._msg_marks.items()):
+        for msg_id, (p, _) in list(self._msg_marks.items()):
             if p == peer:
                 self.update_receipt(msg_id, "read")
 
     def show_typing(self, peer: str):
-        """Show 'peer is typing…' in the chat header for 3 seconds."""
         if peer not in self._chats:
             return
         chat = self._chats[peer]
         chat["status_lbl"].config(text="✏️  typing…", fg=C["accent"])
-        # Cancel any existing hide timer
         if chat["typing_after"]:
             try:
                 self.after_cancel(chat["typing_after"])
             except Exception:
                 pass
-        # Hide after 3 seconds
-        chat["typing_after"] = self.after(
-            3000,
-            lambda p=peer: self._hide_typing(p)
-        )
+        chat["typing_after"] = self.after(3000, lambda p=peer: self._hide_typing(p))
 
     def _hide_typing(self, peer: str):
         if peer in self._chats:
             self._chats[peer]["status_lbl"].config(text="● online", fg=C["green"])
             self._chats[peer]["typing_after"] = None
 
+    def update_peer_status(self, peer: str, online: bool):
+        """Update the online/offline label in a chat header."""
+        if peer in self._chats:
+            lbl = self._chats[peer]["status_lbl"]
+            if online:
+                lbl.config(text="● online", fg=C["green"])
+            else:
+                lbl.config(text="⚫ offline", fg=C["offline_dot"])
+
     # ── bubble renderers ──────────────────────────────────────────────────────
 
     def _draw_sent(self, peer: str, text: str, ts: str = "",
                    msg_id: int = None, history: bool = False) -> str:
-        """Right-aligned purple bubble. Returns mark name for tick line."""
         area = self._chats[peer]["msg_area"]
         ts   = ts or datetime.now().strftime("%H:%M")
-        if not history:
-            self._maybe_draw_date(peer, datetime.now().isoformat())
-        else:
-            self._maybe_draw_date(peer, ts)
-
+        self._maybe_draw_date(peer, ts if history else datetime.now().isoformat())
         area.config(state="normal")
         area.insert("end", f"  {text}  \n", "sent_bubble")
         area.insert("end", f"{ts}  \n",     "sent_ts")
-
-        # Insert tick mark line and record its position
-        mark_name = f"tick_{id(text)}_{ts.replace(':','')}"
-        tick_text = "✓  \n" if not history else "✓✓  \n"
+        tick_text = "✓✓  \n" if history else "✓  \n"
         tick_tag  = "sent_tick_grey"
         area.insert("end", tick_text, tick_tag)
-        area.mark_set(mark_name, f"end-1line")
+        mark_name = f"tick_{id(text)}_{str(ts).replace(':','').replace(' ','')}"
+        area.mark_set(mark_name, "end-1line")
         area.mark_gravity(mark_name, "left")
-
         area.config(state="disabled")
         area.see("end")
-
         if msg_id is not None:
             self._msg_marks[msg_id] = (peer, mark_name)
-
         return mark_name
+
+    def _draw_deleted_sent(self, peer: str):
+        area = self._chats[peer]["msg_area"]
+        area.config(state="normal")
+        area.insert("end", "  🗑  This message was deleted\n", "deleted")
+        area.config(state="disabled")
 
     def _draw_received(self, peer: str, speaker: str, text: str,
                        ts: str = "", offline: bool = False, history: bool = False):
-        """Left-aligned dark bubble."""
         area = self._chats[peer]["msg_area"]
         ts   = ts or datetime.now().strftime("%H:%M")
-        if not history:
-            self._maybe_draw_date(peer, datetime.now().isoformat())
-        else:
-            self._maybe_draw_date(peer, ts)
-
+        self._maybe_draw_date(peer, ts if history else datetime.now().isoformat())
         area.config(state="normal")
         area.insert("end", f"{speaker}\n", "recv_name")
         if offline:

@@ -1,3 +1,1 @@
-# ChatLink server dependencies
-# Everything is Python standard library — nothing to install.
-# This file exists so Railway recognises this as a Python project.
+psycopg2-binary
