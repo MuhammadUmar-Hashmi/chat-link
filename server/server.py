@@ -16,6 +16,9 @@ import db
 HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", 5000))  # Railway sets $PORT, local defaults to 5000
 
+print(f"[STARTUP] ChatLink server starting on {HOST}:{PORT}")
+print(f"[STARTUP] DB path: {__import__('db').DB_PATH}")
+
 # username (lowercase) -> socket connection
 online_users: dict[str, socket.socket] = {}
 online_lock = threading.Lock()

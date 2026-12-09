@@ -22,8 +22,8 @@ DIFFERENT NETWORK (over internet via ngrok)
 ─────────────────────────────────────────────────────────────
 """
 
-SERVER_IP = "127.0.0.1"   # "127.0.0.1" = show fields on login (dev/ngrok mode)
-PORT      = 5000
+SERVER_IP = "tokaido.proxy.rlwy.net"  # Railway cloud server — works from anywhere
+PORT      = 23584
 BUFFER    = 4096
 APP_TITLE = "ChatLink"
 VERSION   = "1.0.0"

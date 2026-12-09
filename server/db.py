@@ -8,7 +8,14 @@ import hashlib
 import os
 from datetime import datetime
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "chatlink.db")
+import sys
+
+# On Railway/Linux the working directory may be read-only.
+# Use /tmp for the database on Linux, local directory on Windows.
+if sys.platform == "win32":
+    DB_PATH = os.path.join(os.path.dirname(__file__), "chatlink.db")
+else:
+    DB_PATH = "/tmp/chatlink.db"
 
 
 def _connect():
