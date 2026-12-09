@@ -1,20 +1,20 @@
 """
 server.py — ChatLink server entry point.
-Run this on the always-on laptop:  python server.py
 
-Listens on 0.0.0.0:5000.  Every client gets its own thread.
-All message routing happens here; clients never talk to each other directly.
+Local:    python server.py
+Railway:  automatically uses $PORT environment variable
 """
 
 import socket
 import threading
 import json
+import os
 from datetime import datetime
 
 import db
 
 HOST = "0.0.0.0"
-PORT = 5000
+PORT = int(os.environ.get("PORT", 5000))  # Railway sets $PORT, local defaults to 5000
 
 # username (lowercase) -> socket connection
 online_users: dict[str, socket.socket] = {}
